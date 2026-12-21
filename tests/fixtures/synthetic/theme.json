@@ -1,0 +1,198 @@
+{
+  "schema_version": 1,
+  "theme_id": "sample.alpha",
+  "region": "synthetic",
+  "game_version": "sample.1",
+  "data_version": "1",
+  "ruleset_version": "1",
+  "last_verified_at": "2026-12-21T00:00:00Z",
+  "completeness": {
+    "route": "synthetic",
+    "recruit": "synthetic",
+    "collectible": "synthetic"
+  },
+  "sources": [
+    {
+      "source_id": "sample.source",
+      "reference": "Project synthetic fixture",
+      "redistribution": "project_owned"
+    }
+  ],
+  "difficulties": [
+    "sample.normal"
+  ],
+  "entries": {
+    "sample.start": {
+      "kind": "node",
+      "label": "示例起点",
+      "description": "当前位置",
+      "roles": [],
+      "source_ids": [
+        "sample.source"
+      ]
+    },
+    "sample.route.a": {
+      "kind": "node",
+      "label": "示例休整",
+      "description": "获得休整机会",
+      "roles": [],
+      "source_ids": [
+        "sample.source"
+      ]
+    },
+    "sample.route.b": {
+      "kind": "node",
+      "label": "示例挑战",
+      "description": "挑战当前队伍的对空能力",
+      "roles": [],
+      "source_ids": [
+        "sample.source"
+      ]
+    },
+    "sample.voucher": {
+      "kind": "voucher",
+      "label": "示例招募券",
+      "description": "示例招募凭证",
+      "roles": [],
+      "source_ids": [
+        "sample.source"
+      ]
+    },
+    "sample.operator.a": {
+      "kind": "operator",
+      "label": "示例守卫",
+      "description": "承担前线伤害",
+      "roles": [
+        "frontline"
+      ],
+      "source_ids": [
+        "sample.source"
+      ]
+    },
+    "sample.operator.b": {
+      "kind": "operator",
+      "label": "示例射手",
+      "description": "可应对空中单位",
+      "roles": [
+        "anti_air"
+      ],
+      "source_ids": [
+        "sample.source"
+      ]
+    },
+    "sample.item.a": {
+      "kind": "collectible",
+      "label": "示例防护",
+      "description": "改善队伍生存能力",
+      "roles": [],
+      "source_ids": [
+        "sample.source"
+      ]
+    },
+    "sample.item.b": {
+      "kind": "collectible",
+      "label": "示例补给",
+      "description": "有利于持续作战",
+      "roles": [],
+      "source_ids": [
+        "sample.source"
+      ]
+    }
+  },
+  "rules": [
+    {
+      "rule_id": "sample.rule.0",
+      "kind": "route",
+      "target_id": "sample.route.a",
+      "source_ids": [
+        "sample.source"
+      ],
+      "from_nodes": [
+        "sample.start"
+      ],
+      "voucher_id": null,
+      "hope_cost": 0,
+      "ingot_cost": 0,
+      "requires_squad_space": false,
+      "difficulties": [],
+      "baseline_priority": 0
+    },
+    {
+      "rule_id": "sample.rule.1",
+      "kind": "route",
+      "target_id": "sample.route.b",
+      "source_ids": [
+        "sample.source"
+      ],
+      "from_nodes": [
+        "sample.start"
+      ],
+      "voucher_id": null,
+      "hope_cost": 0,
+      "ingot_cost": 0,
+      "requires_squad_space": false,
+      "difficulties": [],
+      "baseline_priority": 1
+    },
+    {
+      "rule_id": "sample.rule.2",
+      "kind": "recruit",
+      "target_id": "sample.operator.a",
+      "source_ids": [
+        "sample.source"
+      ],
+      "from_nodes": [],
+      "voucher_id": "sample.voucher",
+      "hope_cost": 2,
+      "ingot_cost": 0,
+      "requires_squad_space": true,
+      "difficulties": [],
+      "baseline_priority": 0
+    },
+    {
+      "rule_id": "sample.rule.3",
+      "kind": "recruit",
+      "target_id": "sample.operator.b",
+      "source_ids": [
+        "sample.source"
+      ],
+      "from_nodes": [],
+      "voucher_id": "sample.voucher",
+      "hope_cost": 3,
+      "ingot_cost": 0,
+      "requires_squad_space": true,
+      "difficulties": [],
+      "baseline_priority": 1
+    },
+    {
+      "rule_id": "sample.rule.4",
+      "kind": "collectible",
+      "target_id": "sample.item.a",
+      "source_ids": [
+        "sample.source"
+      ],
+      "from_nodes": [],
+      "voucher_id": null,
+      "hope_cost": 0,
+      "ingot_cost": 1,
+      "requires_squad_space": false,
+      "difficulties": [],
+      "baseline_priority": 0
+    },
+    {
+      "rule_id": "sample.rule.5",
+      "kind": "collectible",
+      "target_id": "sample.item.b",
+      "source_ids": [
+        "sample.source"
+      ],
+      "from_nodes": [],
+      "voucher_id": null,
+      "hope_cost": 0,
+      "ingot_cost": 0,
+      "requires_squad_space": false,
+      "difficulties": [],
+      "baseline_priority": 1
+    }
+  ]
+}

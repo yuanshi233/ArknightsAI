@@ -1,0 +1,6 @@
+{
+  "identifier": "main-window",
+  "description": "File selection and save dialogs for the local assistant",
+  "windows": ["main"],
+  "permissions": ["core:default", "dialog:allow-open", "dialog:allow-save"]
+}

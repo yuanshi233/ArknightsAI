@@ -1,0 +1,9 @@
+{
+  "bundle": {
+    "resources": {
+      "resources/core-build/arknights-core/": "core/"
+    },
+    "icon": ["icons/icon.ico"],
+    "windows": {"webviewInstallMode": {"type": "downloadBootstrapper"}}
+  }
+}
