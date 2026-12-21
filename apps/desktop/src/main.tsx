@@ -334,9 +334,9 @@ function App() {
       {page === "自动控制" && <>
         <section><h2>自动控制台</h2><div className="actions">
           <button disabled={busy} onClick={() => run(refresh)}>刷新状态</button>
-          <button disabled={busy} onClick={focusGame}>聚焦游戏</button>
-          <button disabled={busy} onClick={captureGame}>自动截屏</button>
-          <button className="primary" disabled={busy} onClick={observeGame}>读取画面</button>
+          <button disabled={busy || maaStatus?.running} onClick={focusGame}>聚焦游戏</button>
+          <button disabled={busy || maaStatus?.running} onClick={captureGame}>自动截屏</button>
+          <button className="primary" disabled={busy || maaStatus?.running} onClick={observeGame}>读取画面</button>
         </div>
           <p className="muted">平台 {automation?.platform ?? "—"} · 管理员 {automation?.elevated ? "是" : "否"} · 游戏 {automation?.found ? "已连接" : "未找到"} · 前台 {automation?.foreground ? "是" : "否"}</p>
           {automation?.found && <p className="muted">PID {automation.process_id} · {automation.title} · {automation.width} × {automation.height}</p>}
@@ -353,7 +353,7 @@ function App() {
           </div>
           <h2>内置开局推进</h2>
           <div className="actions">
-            <button disabled={busy} onClick={advanceGame}>内置自动推进</button>
+            <button disabled={busy || maaStatus?.running} onClick={advanceGame}>内置自动推进</button>
             <button disabled={!autoRunning} onClick={() => { autoStop.current = true; }}>停止自动执行</button>
           </div>
         </section>

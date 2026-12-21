@@ -7,7 +7,7 @@
 - Python 核心：30 项 Pytest 通过，Ruff 格式与静态检查通过，`compileall` 通过。
 - React 桌面：Vitest 1 项通过，TypeScript 检查与 Vite 生产构建通过。
 - Rust 桌面宿主：3 项 `cargo test --locked` 通过。
-- Windows release：已生成 `Arknights AI_0.1.0_x64-setup.exe`，SHA-256 `E5FD82D12F3EC0402377968162C695C9FAA9CC8AFDF8364FC715C2F38ACD4323`，嵌入 `requireAdministrator` 清单。
+- Windows release：已生成 `Arknights AI_0.1.0_x64-setup.exe`，SHA-256 `11F6EAE0908C432C58534E94821D4C0E6C670A2B28117C85DEA6BF2930CAF638`，嵌入 `requireAdministrator` 清单。
 - 静默安装退出码为 0。安装后的核心与构建产物 SHA-256 均为 `70ED4C10237540C9D4F9F2667E1E8E6D56D77679BE50C7BD27239F6406DF214B`。
 - 非提权桌面入口验证：**自动控制** 页可打开，自动显示 `MAA 已找到 · F:\MAA-v6.16.8-win-x64`；未提权点击 **全自动执行** 返回 `elevation_required`，不会启动后台任务。
 
