@@ -1,3 +1,4 @@
+import base64
 import io
 import re
 import shutil
@@ -71,7 +72,11 @@ def _extract_text(image: Image.Image, language: str) -> tuple[list[Recognition],
 
 
 def inspect_image(
-    path: Path, pack: ThemePack | None, language: Literal["eng", "chi_sim", "eng+chi_sim"]
+    path: Path,
+    pack: ThemePack | None,
+    language: Literal["eng", "chi_sim", "eng+chi_sim"],
+    *,
+    include_preview: bool = False,
 ):
     if not path.is_file():
         raise ValueError("image must be a local file")
@@ -86,7 +91,17 @@ def inspect_image(
                 raise ValueError("image dimensions are out of range")
             if getattr(photo, "n_frames", 1) != 1:
                 raise ValueError("expected a still image")
-            image = ImageOps.exif_transpose(photo).convert("L")
+            oriented = ImageOps.exif_transpose(photo)
+            image = oriented.convert("L")
+            preview = None
+            if include_preview:
+                thumbnail = oriented.convert("RGB")
+                thumbnail.thumbnail((1280, 720))
+                with io.BytesIO() as output:
+                    thumbnail.save(output, format="JPEG", quality=85)
+                    preview = "data:image/jpeg;base64," + base64.b64encode(
+                        output.getvalue()
+                    ).decode("ascii")
     except (Image.DecompressionBombError, UnidentifiedImageError, OSError) as exc:
         raise ValueError("expected a valid PNG or JPEG screenshot") from exc
     normalized = ImageOps.autocontrast(image)
@@ -120,6 +135,7 @@ def inspect_image(
     return {
         "size": [image.width, image.height],
         "status": status,
+        **({"preview": preview} if include_preview else {}),
         "fields": fields,
         "text": [row.model_dump(mode="json") for row in rows],
         "options": [

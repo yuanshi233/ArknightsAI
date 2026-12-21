@@ -1,3 +1,5 @@
+import base64
+import io
 import json
 import subprocess
 import sys
@@ -78,6 +80,15 @@ def test_screenshot_requires_review_before_recruitment(tmp_path, monkeypatch):
     assert draft["size"] == [800, 450]
     assert draft["fields"]["hope"]["value"] == 4
     assert draft["fields"]["hope"]["provenance"] == "inferred"
+    assert "preview" not in draft
+    preview = call("inspect_image", path=str(image), include_preview=True)["preview"]
+    assert preview.startswith("data:image/jpeg;base64,")
+    with Image.open(
+        io.BytesIO(base64.b64decode(preview.split(",", 1)[1], validate=True))
+    ) as decoded:
+        assert decoded.format == "JPEG"
+        assert decoded.size == (800, 450)
+    assert not recorder.list_runs()
     state = synthetic_state("recruit", "sample.test").model_dump(mode="json")
     hope = draft["fields"]["hope"]
     state["fields"]["hope"] = {

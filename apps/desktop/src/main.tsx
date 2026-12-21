@@ -27,6 +27,7 @@ type Run = { run_id: string; context: Snapshot["game_context"]; started_at: stri
 type History = { run: Run; events: { seq: number; type: string; ref: string; payload: unknown }[] };
 type Status = { providers: Record<string, boolean>; models: Record<string, string>; ocr_available: boolean };
 type Draft = {
+  preview?: string;
   size: [number, number]; status: string; fields: Record<string, { value: number; confidence: number }>;
   options: { option: { instance_id: string; target_id: string }; label: string; confidence: number }[];
   text: { text: string; confidence: number }[];
@@ -116,7 +117,7 @@ function App() {
   const inspect = () => run(async () => {
     const path = await open({ filters: [{ name: "PNG / JPEG", extensions: ["png", "jpg", "jpeg"] }] });
     if (typeof path !== "string") return;
-    const result = await call<Draft>("inspect_image", { path, language, ...(packPath ? { pack_path: packPath } : {}) });
+    const result = await call<Draft>("inspect_image", { path, language, include_preview: true, ...(packPath ? { pack_path: packPath } : {}) });
     setDraft(result);
     setReviewed(false);
     setDraftTargets(result.options.map(({ option }) => option.target_id)
@@ -202,6 +203,7 @@ function App() {
         <section><h2>输入资料</h2><div className="actions"><button disabled={busy} onClick={pickPack}>选择主题包</button><button disabled={busy} onClick={importState}>导入状态 JSON</button><button disabled={busy} onClick={inspect}>导入截图</button></div>
           <p className="muted">主题包 {pack ? pack.theme_id + " / " + pack.data_version : "未选择"} · 快照 {snapshot?.snapshot_id ?? "未导入"}</p></section>
         {draft && <section onChange={() => setReviewed(false)}><h2>截图校对</h2><p className={draft.status === "ok" ? "muted" : "warning"}>{draft.size.join(" × ")} · {draft.status === "ok" ? "识别结果待确认" : "OCR 不可用，可手工填写"}</p>
+          {draft.preview && <details open><summary>截图预览</summary><img className="screenshot-preview" src={draft.preview} alt="本次导入的待校对截图" /></details>}
           <div className="form-grid">{Object.entries(fieldLabels).map(([key, title]) => <label key={key}>{title}{draft.fields[key] && <small> OCR {Math.round(draft.fields[key].confidence * 100)}%</small>}<input type="number" min="0" value={draftValues[key] ?? ""} onChange={event => setDraftValues({ ...draftValues, [key]: event.currentTarget.value })} /></label>)}</div>
           {pack && <><div className="form-grid">
             <label>决策场景<select value={decisionKind} onChange={event => { setDecisionKind(event.currentTarget.value); setDraftTargets([]); setEmptyTargets(false); }}><option value="route">路线</option><option value="recruit">招募</option><option value="collectible">收藏品</option></select></label>

@@ -88,7 +88,10 @@ def dispatch(request: RpcRequest, recorder: Recorder):
         if language not in ("eng", "chi_sim", "eng+chi_sim"):
             raise ValueError("无效 OCR 语言")
         return inspect_image(
-            Path(params["path"]), _load_pack(params) if "pack_path" in params else None, language
+            Path(params["path"]),
+            _load_pack(params) if "pack_path" in params else None,
+            language,
+            include_preview=params.get("include_preview") is True,
         )
     if method == "analyze":
         provider: Provider = params.get("provider", "mock")
