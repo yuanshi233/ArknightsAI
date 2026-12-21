@@ -4,7 +4,7 @@
 
 ## 本轮已完成
 
-- Python 核心：33 项 Pytest 通过，Ruff 格式与静态检查通过，`compileall` 通过。
+- Python 核心：36 项 Pytest 通过，Ruff 格式与静态检查通过，`compileall` 通过。
 - React 桌面：Vitest 1 项通过，TypeScript 检查与 Vite 生产构建通过。
 - Rust 桌面宿主：3 项 `cargo test --locked` 通过。
 - Windows release：已生成 `Arknights AI_0.1.0_x64-setup.exe`，SHA-256 `A55ED3DAD44B6F14163DDD1FCEEF066E3A4B73488B201E88AE2E61C6F8EA4398`，嵌入 `requireAdministrator` 清单。

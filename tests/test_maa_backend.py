@@ -134,3 +134,111 @@ def test_worker_honors_stop_before_attaching_existing_game(tmp_path, monkeypatch
         maa_backend._wait_for_game_window(
             {}, {"state": "starting"}, tmp_path / "status.json", stop_path
         )
+
+
+def test_start_worker_allows_background_game_launch(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    game_exe = tmp_path / "Arknights.exe"
+    game_exe.write_bytes(b"fixture")
+    root = tmp_path / "MAA"
+    root.mkdir()
+    captured = {}
+
+    class FakeProcess:
+        pid = 4242
+
+    def fake_popen(command, **kwargs):
+        captured["command"] = command
+        captured["kwargs"] = kwargs
+        return FakeProcess()
+
+    monkeypatch.setattr(maa_backend.automation, "_is_elevated", lambda: True)
+    monkeypatch.setattr(maa_backend, "find_maa_root", lambda refresh=False: root)
+    monkeypatch.setattr(
+        maa_backend,
+        "maa_status",
+        lambda _root=None: {"available": True, "running": False},
+    )
+    monkeypatch.setattr(maa_backend.automation, "_find_game_window", lambda: None)
+    monkeypatch.setattr(maa_backend.automation, "find_game_executable", lambda: game_exe)
+    monkeypatch.setattr(maa_backend.subprocess, "Popen", fake_popen)
+
+    result = maa_backend.start_maa_worker(
+        {"theme": "Phantom", "core_char": "维什戴尔"}, executable="worker.exe"
+    )
+
+    config = json.loads(maa_backend._paths()["config"].read_text(encoding="utf-8"))
+    assert result == {"available": True, "running": False}
+    assert config["hwnd"] == 0
+    assert config["game_exe"] == str(game_exe)
+    assert config["task"]["squad"] == "后勤分队"
+    assert captured["command"][0] == "worker.exe"
+    assert "arknights_ai.maa_backend" in captured["command"]
+    assert "--worker" in captured["command"]
+    assert captured["command"][-1] == str(maa_backend._paths()["config"])
+
+
+def test_wait_for_window_launches_game_then_attaches(tmp_path, monkeypatch):
+    game_exe = tmp_path / "Arknights.exe"
+    game_exe.write_bytes(b"fixture")
+    responses = iter([None, {"handle": 9876}])
+    launched = {}
+
+    class FakeProcess:
+        @staticmethod
+        def poll():
+            return None
+
+    def fake_popen(command, **kwargs):
+        launched["command"] = command
+        launched["cwd"] = kwargs["cwd"]
+        return FakeProcess()
+
+    monkeypatch.setattr(maa_backend.automation, "_find_game_window", lambda: next(responses))
+    monkeypatch.setattr(maa_backend.automation, "_is_elevated", lambda: True)
+    monkeypatch.setattr(maa_backend.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(maa_backend.time, "sleep", lambda _: None)
+    state = {"state": "starting", "message": "正在连接游戏窗口"}
+
+    handle = maa_backend._wait_for_game_window(
+        {"game_exe": str(game_exe)},
+        state,
+        tmp_path / "status.json",
+        tmp_path / "stop.flag",
+    )
+
+    assert handle == 9876
+    assert launched["command"] == [str(game_exe)]
+    assert launched["cwd"] == str(tmp_path)
+    assert "正在启动" in state["message"]
+
+
+def test_wait_for_window_can_stop_during_game_startup(tmp_path, monkeypatch):
+    game_exe = tmp_path / "Arknights.exe"
+    game_exe.write_bytes(b"fixture")
+    stop_path = tmp_path / "stop.flag"
+    calls = [0]
+
+    class FakeProcess:
+        @staticmethod
+        def poll():
+            return None
+
+    def find_window():
+        calls[0] += 1
+        if calls[0] >= 2:
+            stop_path.write_text("{}", encoding="utf-8")
+        return None
+
+    monkeypatch.setattr(maa_backend.automation, "_find_game_window", find_window)
+    monkeypatch.setattr(maa_backend.automation, "_is_elevated", lambda: True)
+    monkeypatch.setattr(maa_backend.subprocess, "Popen", lambda *args, **kwargs: FakeProcess())
+    monkeypatch.setattr(maa_backend.time, "sleep", lambda _: None)
+
+    with pytest.raises(maa_backend._StopRequested):
+        maa_backend._wait_for_game_window(
+            {"game_exe": str(game_exe)},
+            {"state": "starting"},
+            tmp_path / "status.json",
+            stop_path,
+        )
