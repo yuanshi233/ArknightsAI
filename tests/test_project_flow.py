@@ -129,3 +129,39 @@ def test_screenshot_requires_review_before_recruitment(tmp_path, monkeypatch):
     report = call("evaluate", run_id=state["run_id"])
     assert report["compared_decisions"] == 1
     assert report["observed_user_agreement"] == 0
+
+
+def test_real_hud_layout_extracts_inferred_hope(tmp_path, monkeypatch):
+    image = tmp_path / "hud.png"
+    canvas = Image.new("RGB", (1602, 932), (30, 30, 30))
+    pixels = canvas.load()
+    for y in range(53, 84):
+        for x in range(620, 749):
+            pixels[x, y] = (255, 181, 0)
+    canvas.save(image)
+    calls = []
+
+    def fake_ocr(part, language, psm, *, whitelist=None):
+        calls.append((part.size, language, psm, whitelist))
+        if psm == "11":
+            return [], "ok"
+        if psm == "7":
+            return [
+                perception.Recognition(text="希望", confidence=0.54, bounds=(0, 0, 162, 87))
+            ], "ok"
+        if psm == "10":
+            return [perception.Recognition(text="8", confidence=0.0, bounds=(6, 33, 105, 87))], "ok"
+        raise AssertionError(f"unexpected OCR mode: {psm}")
+
+    monkeypatch.setattr(perception, "_run_ocr", fake_ocr)
+    result = perception.inspect_image(image, None, "chi_sim")
+
+    assert result["status"] == "ok"
+    assert result["fields"]["hope"] == {
+        "value": 8,
+        "confidence": 0.0,
+        "bounds": (751, 59, 784, 77),
+        "provenance": "inferred",
+    }
+    assert calls[1][1:] == ("chi_sim", "7", None)
+    assert calls[2][1:] == ("eng", "10", "0123456789")

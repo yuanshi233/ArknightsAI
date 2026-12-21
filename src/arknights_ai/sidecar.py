@@ -1,5 +1,4 @@
 import json
-import shutil
 import sqlite3
 import sys
 from pathlib import Path
@@ -19,7 +18,7 @@ from arknights_ai.demo import record_demo
 from arknights_ai.evaluation import evaluate_history
 from arknights_ai.jev import DEFAULT_MODELS, Provider, read_api_key
 from arknights_ai.knowledge import ThemePack, read_json
-from arknights_ai.perception import inspect_image
+from arknights_ai.perception import find_tesseract, inspect_image
 from arknights_ai.recorder import Recorder
 from arknights_ai.state import Contract, GameState
 
@@ -59,7 +58,7 @@ def dispatch(request: RpcRequest, recorder: Recorder):
                 "typesafe": bool(read_api_key("typesafe")),
             },
             "models": DEFAULT_MODELS,
-            "ocr_available": bool(shutil.which("tesseract")),
+            "ocr_available": find_tesseract() is not None,
         }
     if method == "demo":
         theme = params.get("theme", "sample.alpha")

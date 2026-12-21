@@ -42,7 +42,7 @@ npm.cmd run tauri -- build --config src-tauri/tauri.bundle.json -- --locked
 Pop-Location
 ```
 
-安装包位于 `apps/desktop/src-tauri/target/release/bundle/nsis/`。启动后可从总览运行离线演示，再查看历史与评估。当前战局可手动导入主题包、状态 JSON 或 PNG/JPEG 截图。OCR 需要可从 PATH 启动的 Tesseract 及所选语言数据（`eng` 或 `chi_sim`）。无 OCR 时仍可手工录入。
+安装包位于 `apps/desktop/src-tauri/target/release/bundle/nsis/`。启动后可从总览运行离线演示，再查看历史与评估。当前战局可手动导入主题包、状态 JSON 或 PNG/JPEG 截图。OCR 需要 Tesseract 及所选语言数据（`eng` 或 `chi_sim`）。应用先查 PATH，也会检测 `%LOCALAPPDATA%\Programs\Tesseract-OCR` 和 Program Files 下的默认目录。无 OCR 时仍可手工录入。
 
 要复现手动导入链路，在「当前战局」依次选择 `tests/fixtures/synthetic/theme.json` 和 `tests/fixtures/synthetic/state.json`，然后生成建议。该样例提供两个合法招募选项，默认用离线 Mock，两项都是合成数据。
 
