@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import sys
+import tempfile
 from pathlib import Path
 from typing import Literal
 
@@ -12,6 +13,14 @@ from arknights_ai.application import (
     analyze,
     record_choice,
     record_observation,
+)
+from arknights_ai.automation import (
+    advance_game,
+    capture_game,
+    capture_game_image,
+    click_game,
+    focus_game,
+    game_status,
 )
 from arknights_ai.cli import default_db
 from arknights_ai.demo import record_demo
@@ -41,6 +50,15 @@ class RpcRequest(Contract):
         "export",
         "inspect_image",
         "evaluate",
+        "automation_status",
+        "automation_focus",
+        "automation_capture",
+        "automation_click",
+        "automation_observe",
+        "automation_advance",
+        "automation_maa_status",
+        "automation_maa_start",
+        "automation_maa_stop",
     ]
     params: dict
 
@@ -120,9 +138,55 @@ def dispatch(request: RpcRequest, recorder: Recorder):
         with Path(params["path"]).open("x", encoding="utf-8") as output:
             json.dump(data, output, ensure_ascii=False, indent=2, allow_nan=False)
         return {"event_count": len(data["events"])}
+    if method == "automation_status":
+        return game_status()
+    if method == "automation_focus":
+        return focus_game()
+    if method == "automation_capture":
+        return capture_game()
+    if method == "automation_click":
+        return click_game(round(params["x"]), round(params["y"]))
+    if method == "automation_observe":
+        language = params.get("language", "chi_sim")
+        if language not in ("eng", "chi_sim", "eng+chi_sim"):
+            raise ValueError("无效 OCR 语言")
+        image, _ = capture_game_image()
+        with tempfile.TemporaryDirectory(prefix="arknights-auto-") as tmp:
+            path = Path(tmp) / "capture.jpg"
+            image.convert("RGB").save(path, format="JPEG", quality=90)
+            return inspect_image(
+                path,
+                _load_pack(params) if "pack_path" in params else None,
+                language,
+                include_preview=params.get("include_preview") is True,
+            )
+    if method == "automation_advance":
+        language = params.get("language", "chi_sim")
+        if language not in ("eng", "chi_sim", "eng+chi_sim"):
+            raise ValueError("无效 OCR 语言")
+        target_operator = str(params.get("target_operator", "")).strip()
+        if not target_operator:
+            raise ValueError("需要指定优先招募干员")
+        return advance_game(language, target_operator)
+    if method == "automation_maa_status":
+        from arknights_ai.maa_backend import maa_status
+
+        return maa_status()
+    if method == "automation_maa_start":
+        from arknights_ai.maa_backend import start_maa_worker
+
+        return start_maa_worker(params)
+    if method == "automation_maa_stop":
+        from arknights_ai.maa_backend import stop_maa_worker
+
+        return stop_maa_worker()
 
 
 def main() -> int:
+    if len(sys.argv) == 3 and sys.argv[1] == "--maa-worker":
+        from arknights_ai.maa_backend import worker_main
+
+        return worker_main(sys.argv[2])
     envelope: dict = {"protocol_version": 1}
     try:
         raw = sys.stdin.buffer.read(LIMIT + 1)

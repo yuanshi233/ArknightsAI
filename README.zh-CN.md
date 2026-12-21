@@ -44,6 +44,10 @@ Pop-Location
 
 安装包位于 `apps/desktop/src-tauri/target/release/bundle/nsis/`。启动后可从总览运行离线演示，再查看历史与评估。当前战局可手动导入主题包、状态 JSON 或 PNG/JPEG 截图。OCR 需要 Tesseract 及所选语言数据（`eng` 或 `chi_sim`）。应用先查 PATH，也会检测 `%LOCALAPPDATA%\Programs\Tesseract-OCR` 和 Program Files 下的默认目录。无 OCR 时仍可手工录入。
 
+Windows release 以管理员清单构建，启动时确认一次 UAC。**自动控制** 页可连接《明日方舟》窗口、自动聚焦、截屏并执行 OCR 读取。自动输入只面向该游戏窗口，不读取进程内存、不注入、不修改游戏文件，也不会在游戏不在前台时点击。
+
+**全自动执行** 使用本机另装的 MAA C 接口作为可选执行后端。MAA 不随本项目打包；程序会从 `ARKNIGHTS_AI_MAA_ROOT`、常见安装目录和磁盘顶层 `MAA*` 目录自动发现其 `MaaCore.dll` 与 `resource/`。当前默认任务为《傀影与猩红孤钻》的「后勤分队 / 稳扎稳打 / 维什戴尔」，可在自动控制页点击 **全自动执行**，由独立后台进程持续控制到本轮结束，并可用 **停止全自动** 中止。内置状态机另支持从主菜单推进初始招募、自动跳过干员获得动画和进入古堡；它只对已识别画面发送输入，未知画面安全停止。
+
 要复现手动导入链路，在「当前战局」依次选择 `tests/fixtures/synthetic/theme.json` 和 `tests/fixtures/synthetic/state.json`，然后生成建议。该样例提供两个合法招募选项，默认用离线 Mock，两项都是合成数据。
 
 ### 截图识别验收
@@ -67,7 +71,7 @@ Pop-Location
 
 通过源码 CLI 运行 `uv run --locked arknights-ai benchmark-ocr labels.json theme.json`。报告区分字段正确、错读和漏读，按类别给出选项精确率与召回率。`status_counts` 记录 OCR 未安装或执行失败的样本，这些样本不计入准确率。该命令只在本地读取截图，既不调用 Jev，也不写战局数据库。
 
-OpenCode 使用 `JEV_API_KEY` 和原生 System One 端点，默认 `jev-1.13-free`。TypeSafe 直连使用 `TYPESAFE_API_KEY` 及显式模型 ID。在线分析须在设置中同意发送结构化决策信息，或在 CLI 指定 `--online`。游戏内操作由用户完成。
+OpenCode 使用 `JEV_API_KEY` 和原生 System One 端点，默认 `jev-1.13-free`。TypeSafe 直连使用 `TYPESAFE_API_KEY` 及显式模型 ID。在线分析须在设置中同意发送结构化决策信息，或在 CLI 指定 `--online`。Windows 自动控制可选启用，默认联网分析不会上传原始截图。
 
 当前为交接验证版。真实数据覆盖、独立策略评估和签名发布需分别验收。
 

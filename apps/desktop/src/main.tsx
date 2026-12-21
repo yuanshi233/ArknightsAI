@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { confirmedList, observed } from "./draft";
 import "./style.css";
@@ -26,6 +26,19 @@ type Result = {
 type Run = { run_id: string; context: Snapshot["game_context"]; started_at: string };
 type History = { run: Run; events: { seq: number; type: string; ref: string; payload: unknown }[] };
 type Status = { providers: Record<string, boolean>; models: Record<string, string>; ocr_available: boolean };
+type AutomationStatus = {
+  platform: string; elevated: boolean; found: boolean; foreground: boolean;
+  title?: string; process_id?: number; width?: number; height?: number;
+};
+type AutomationCapture = { size: [number, number]; preview: string; window: { title: string; width: number; height: number } };
+type MaaStatus = {
+  available: boolean; root: string; running: boolean; state: string; pid: number;
+  message: string; task_id?: number | null; stop_requested: boolean;
+};
+type AutomationStep = {
+  state: string; action: string; reason?: string; operator?: string;
+  [key: string]: unknown;
+};
 type Draft = {
   preview?: string;
   size: [number, number]; status: string; fields: Record<string, { value: number; confidence: number }>;
@@ -33,7 +46,7 @@ type Draft = {
   text: { text: string; confidence: number }[];
 };
 
-const pages = ["总览", "当前战局", "策略", "知识库", "历史", "评估", "设置"] as const;
+const pages = ["总览", "当前战局", "自动控制", "策略", "知识库", "历史", "评估", "设置"] as const;
 type Page = typeof pages[number];
 const fieldLabels: Record<string, string> = { floor: "楼层", life: "生命", hope: "希望", ingots: "源石锭", squad_capacity: "编队容量" };
 const statusLabels: Record<string, string> = {
@@ -76,6 +89,13 @@ function App() {
   const [reviewed, setReviewed] = useState(false);
   const [evaluation, setEvaluation] = useState<Record<string, unknown>>();
   const [runInput, setRunInput] = useState("");
+  const [automation, setAutomation] = useState<AutomationStatus>();
+  const [automationCapture, setAutomationCapture] = useState<AutomationCapture>();
+  const [maaStatus, setMaaStatus] = useState<MaaStatus>();
+  const [targetOperator, setTargetOperator] = useState("维什戴尔");
+  const [automationSteps, setAutomationSteps] = useState<AutomationStep[]>([]);
+  const [autoRunning, setAutoRunning] = useState(false);
+  const autoStop = useRef(false);
 
   const run = async (task: () => Promise<void>) => {
     setBusy(true);
@@ -87,8 +107,24 @@ function App() {
   const refresh = async () => {
     setStatus(await call<Status>("status"));
     setRuns(await call<Run[]>("list_runs"));
+    setAutomation(await call<AutomationStatus>("automation_status"));
+    setMaaStatus(await call<MaaStatus>("automation_maa_status"));
   };
   useEffect(() => { void run(refresh); }, []);
+  useEffect(() => {
+    if (page !== "自动控制") return;
+    let active = true;
+    const poll = async () => {
+      try {
+        const next = await call<MaaStatus>("automation_maa_status");
+        if (active) setMaaStatus(next);
+      } catch {
+        // A running core request already reports its own error.
+      }
+    };
+    const timer = window.setInterval(() => { void poll(); }, 1500);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [page]);
 
   const pickPack = () => run(async () => {
     const path = await open({ filters: [{ name: "JSON", extensions: ["json"] }] });
@@ -177,6 +213,78 @@ function App() {
     setPage("历史");
   });
 
+  const focusGame = () => run(async () => {
+    const result = await call<AutomationStatus & { focused: boolean }>("automation_focus");
+    setAutomation(await call<AutomationStatus>("automation_status"));
+    if (!result.focused) throw new Error("游戏窗口未能切到前台");
+  });
+
+  const captureGame = () => run(async () => {
+    const focused = await call<AutomationStatus & { focused: boolean }>("automation_focus");
+    if (!focused.focused) throw new Error("游戏窗口未能切到前台");
+    setAutomationCapture(await call<AutomationCapture>("automation_capture"));
+    setAutomation(await call<AutomationStatus>("automation_status"));
+  });
+
+  const observeGame = () => run(async () => {
+    const focused = await call<AutomationStatus & { focused: boolean }>("automation_focus");
+    if (!focused.focused) throw new Error("游戏窗口未能切到前台");
+    const result = await call<Draft>("automation_observe", {
+      language, include_preview: true, ...(packPath ? { pack_path: packPath } : {}),
+    });
+    setDraft(result);
+    setAutomationCapture({ size: result.size, preview: result.preview ?? "", window: { title: "明日方舟", width: result.size[0], height: result.size[1] } });
+    setAutomation(await call<AutomationStatus>("automation_status"));
+  });
+
+  const advanceGame = () => run(async () => {
+    const operator = targetOperator.trim();
+    if (!operator) throw new Error("请填写优先招募干员");
+    autoStop.current = false;
+    setAutoRunning(true);
+    const steps: AutomationStep[] = [];
+    let unknownWaits = 0;
+    try {
+      for (let index = 0; index < 300 && !autoStop.current; index += 1) {
+        const focused = await call<AutomationStatus & { focused: boolean }>("automation_focus");
+        if (!focused.focused) throw new Error("游戏窗口未能切到前台");
+        const step = await call<AutomationStep>("automation_advance", {
+          language, target_operator: operator,
+        });
+        steps.push(step);
+        setAutomationSteps([...steps]);
+        if (
+          step.action === "stopped"
+          && step.state === "unknown"
+          && step.reason === "screen_not_recognized"
+          && unknownWaits < 4
+        ) {
+          unknownWaits += 1;
+          await new Promise(resolve => setTimeout(resolve, 2000));
+          continue;
+        }
+        if (step.action === "stopped") break;
+        unknownWaits = 0;
+        await new Promise(resolve => setTimeout(resolve, step.action === "recruited" ? 1400 : 700));
+      }
+    } finally {
+      setAutoRunning(false);
+    }
+    const focused = await call<AutomationStatus & { focused: boolean }>("automation_focus");
+    if (focused.focused) setAutomationCapture(await call<AutomationCapture>("automation_capture"));
+    setAutomation(await call<AutomationStatus>("automation_status"));
+  });
+  const startMaa = () => run(async () => {
+    const result = await call<MaaStatus>("automation_maa_start", {
+      theme: "Phantom", mode: 0, squad: "后勤分队", roles: "稳扎稳打",
+      core_char: targetOperator.trim(), starts_count: 1, difficulty: 0,
+    });
+    setMaaStatus(result);
+  });
+  const stopMaa = () => run(async () => {
+    setMaaStatus(await call<MaaStatus>("automation_maa_stop"));
+  });
+
   const entries = Object.entries(pack?.entries ?? {});
   const selectEntities = (kind: string, values: string[], update: (values: string[]) => void) => (
     <select multiple value={values} onChange={(event) => update(Array.from(event.currentTarget.selectedOptions, option => option.value))}>
@@ -222,6 +330,37 @@ function App() {
           {draft.text.length > 0 && <details><summary>OCR 文本</summary><pre>{draft.text.map(row => row.text).join("\n")}</pre></details>}
         </section>}
         {snapshot && <section><h2>已保存状态</h2><div className="actions"><button className="primary" disabled={busy || !packPath || (provider !== "mock" && !online)} onClick={handleAnalyze}>生成建议</button></div><details><summary>查看字段和证据</summary><pre>{pretty(snapshot)}</pre></details></section>}
+      </>}
+      {page === "自动控制" && <>
+        <section><h2>自动控制台</h2><div className="actions">
+          <button disabled={busy} onClick={() => run(refresh)}>刷新状态</button>
+          <button disabled={busy} onClick={focusGame}>聚焦游戏</button>
+          <button disabled={busy} onClick={captureGame}>自动截屏</button>
+          <button className="primary" disabled={busy} onClick={observeGame}>读取画面</button>
+        </div>
+          <p className="muted">平台 {automation?.platform ?? "—"} · 管理员 {automation?.elevated ? "是" : "否"} · 游戏 {automation?.found ? "已连接" : "未找到"} · 前台 {automation?.foreground ? "是" : "否"}</p>
+          {automation?.found && <p className="muted">PID {automation.process_id} · {automation.title} · {automation.width} × {automation.height}</p>}
+          <div className="form-grid"><label>优先招募干员<input value={targetOperator} onChange={event => setTargetOperator(event.currentTarget.value)} /></label></div>
+          <h2>全自动肉鸽（MAA 后端）</h2>
+          <p className="muted">
+            MAA {maaStatus?.available ? `已找到 · ${maaStatus.root}` : "未找到"} ·
+            {maaStatus ? ` 状态 ${maaStatus.state} · PID ${maaStatus.pid || "—"}` : " 状态 —"}
+          </p>
+          {maaStatus?.message && <p className="muted">{maaStatus.message}</p>}
+          <div className="actions">
+            <button className="primary" disabled={busy || !maaStatus?.available || maaStatus?.running} onClick={startMaa}>全自动执行</button>
+            <button disabled={busy || !maaStatus?.running} onClick={stopMaa}>停止全自动</button>
+          </div>
+          <h2>内置开局推进</h2>
+          <div className="actions">
+            <button disabled={busy} onClick={advanceGame}>内置自动推进</button>
+            <button disabled={!autoRunning} onClick={() => { autoStop.current = true; }}>停止自动执行</button>
+          </div>
+        </section>
+        {automationCapture?.preview && <section><h2>当前游戏画面</h2><img className="screenshot-preview" src={automationCapture.preview} alt="自动截取的游戏画面" /></section>}
+        {automationSteps.length > 0 && <section><h2>自动执行记录</h2><pre>{pretty(automationSteps)}</pre></section>}
+        {draft && <section><h2>自动读取结果</h2><p className="muted">{draft.size.join(" × ")} · {draft.status === "ok" ? "OCR 已读取，仍需规则校验" : draft.status}</p>
+          <pre>{pretty({ fields: draft.fields, options: draft.options, text: draft.text.map(row => row.text) })}</pre></section>}
       </>}
       {page === "策略" && <>{analysis ? <>
         <section><h2>{statusLabels[analysis.recommendation.status] ?? analysis.recommendation.status}</h2><p className="muted">{analysis.model_run?.provider === "mock" ? "Mock 模型 · 合成判断" : analysis.model_run?.response?.model ?? "规则判断"}</p><p>{analysis.recommendation.reasons.join(" · ")}</p>{analysis.recommendation.evidence_refs.length > 0 && <p className="muted">{analysis.recommendation.evidence_refs.join(" · ")}</p>}</section>

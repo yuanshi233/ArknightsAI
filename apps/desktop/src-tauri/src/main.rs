@@ -44,6 +44,15 @@ async fn core_call(app: tauri::AppHandle, method: String, params: Value) -> Resu
         "export",
         "inspect_image",
         "evaluate",
+        "automation_status",
+        "automation_focus",
+        "automation_capture",
+        "automation_click",
+        "automation_observe",
+        "automation_advance",
+        "automation_maa_status",
+        "automation_maa_start",
+        "automation_maa_stop",
     ];
     if !METHODS.contains(&method.as_str()) || !params.is_object() {
         return Err("不支持的操作".into());
