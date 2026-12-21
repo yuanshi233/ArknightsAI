@@ -98,3 +98,39 @@ def test_worker_reports_error_for_incomplete_resource(tmp_path):
     assert saved["state"] == "error"
     assert saved["message"] == "ValueError: maa_resource_missing"
     assert not stop_path.exists()
+
+
+def test_worker_waits_for_elevated_game_launch(tmp_path, monkeypatch):
+    executable = tmp_path / "Arknights.exe"
+    executable.write_bytes(b"fixture")
+    stop_path = tmp_path / "stop.flag"
+    status_path = tmp_path / "status.json"
+    state = {
+        "state": "starting",
+        "pid": 1,
+        "started_at": 1.0,
+        "updated_at": 1.0,
+        "message": "测试",
+    }
+    monkeypatch.setattr(maa_backend.automation, "_find_game_window", lambda: None)
+    monkeypatch.setattr(maa_backend.automation, "_is_elevated", lambda: False)
+
+    with pytest.raises(ValueError, match="elevation_required"):
+        maa_backend._wait_for_game_window(
+            {"game_exe": str(executable)}, state, status_path, stop_path
+        )
+
+
+def test_worker_honors_stop_before_attaching_existing_game(tmp_path, monkeypatch):
+    stop_path = tmp_path / "stop.flag"
+    stop_path.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        maa_backend.automation,
+        "_find_game_window",
+        lambda: pytest.fail("stop flag must be checked before window lookup"),
+    )
+
+    with pytest.raises(maa_backend._StopRequested):
+        maa_backend._wait_for_game_window(
+            {}, {"state": "starting"}, tmp_path / "status.json", stop_path
+        )

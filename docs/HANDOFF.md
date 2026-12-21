@@ -4,18 +4,20 @@
 
 ## 本轮已完成
 
-- Python 核心：30 项 Pytest 通过，Ruff 格式与静态检查通过，`compileall` 通过。
+- Python 核心：33 项 Pytest 通过，Ruff 格式与静态检查通过，`compileall` 通过。
 - React 桌面：Vitest 1 项通过，TypeScript 检查与 Vite 生产构建通过。
 - Rust 桌面宿主：3 项 `cargo test --locked` 通过。
-- Windows release：已生成 `Arknights AI_0.1.0_x64-setup.exe`，SHA-256 `11F6EAE0908C432C58534E94821D4C0E6C670A2B28117C85DEA6BF2930CAF638`，嵌入 `requireAdministrator` 清单。
-- 静默安装退出码为 0。安装后的核心与构建产物 SHA-256 均为 `70ED4C10237540C9D4F9F2667E1E8E6D56D77679BE50C7BD27239F6406DF214B`。
-- 非提权桌面入口验证：**自动控制** 页可打开，自动显示 `MAA 已找到 · F:\MAA-v6.16.8-win-x64`；未提权点击 **全自动执行** 返回 `elevation_required`，不会启动后台任务。
+- Windows release：已生成 `Arknights AI_0.1.0_x64-setup.exe`，SHA-256 `A55ED3DAD44B6F14163DDD1FCEEF066E3A4B73488B201E88AE2E61C6F8EA4398`，嵌入 `requireAdministrator` 清单。
+- 静默安装退出码为 0。安装后的核心与构建产物 SHA-256 均为 `4E1B2D485BEC57A7F4FA1616EC44EB68EA21A960F615477337A3FCED2D2CA430`。
+- 非提权桌面入口验证：**自动控制** 页可打开，自动显示 `MAA 已找到 · F:\MAA-v6.16.8-win-x64`；未提权点击 **全自动执行** 返回 `elevation_required`。模拟 `running` 状态时，全自动、聚焦、截屏、读取和内置推进均禁用，只有 **停止全自动** 可点。
 
 ## 自动化范围与实机证据
 
 - 内置控制器已实测主菜单“开始探索”、后勤分队、稳扎稳打、三张初始招募券、干员确认与获得动画。第三名初始干员完成后画面显示 3 名干员和“进入古堡”；“进入古堡”分支已加入并有单测，但本次未在提权环境再次实机点击该按钮。
 - 动画处理位于 `src/arknights_ai/automation.py`：确认招募后等待动画，点击右上角相对坐标 `(0.959, 0.101)` 的跳过按钮；随后重新 OCR，若仍不是已知界面，则点击画面中央结束动画。实测右上方跳过坐标可跳过获得动画；自然结束后点中央可返回初始招募。
 - 可选 MAA 后端位于 `src/arknights_ai/maa_backend.py`。已用本机 MAA 核心 v6.20.1 验证：资源加载成功、PC 窗口附加成功、`Roguelike` 任务提交成功（task id 1）；低权限 worker 实际进入运行并在停止标志出现后退出为 `stopped`。低权限 Windows 会以错误 5 拦截游戏输入，这符合权限边界。
+- 分发包核心的 `--maa-worker` 路径已单独实测：进入 `running`、取得 task id 1、收到停止标志后退出码 0、最终状态 `stopped`。
+- 游戏路径发现实测返回 `F:\Arknights\Arknights.exe`。游戏未打开时，已提权 worker 会在同一权限级启动该程序并等待唯一窗口；未提权分支已有拒绝启动的单测。自动启动游戏的实机验收仍需先确认 UAC。
 - MAA 全自动默认参数：`Phantom / 后勤分队 / 稳扎稳打 / 维什戴尔 / 一次探索 / difficulty 0`，通过 `MaaCore.dll` 与本机 MAA 资源运行，不随本包分发 MAA。
 
 ## 尚未完成或未复验

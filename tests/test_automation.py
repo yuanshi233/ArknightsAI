@@ -391,3 +391,11 @@ def test_advance_enters_castle_after_initial_recruit(monkeypatch):
     assert result["state"] == "initial_recruit_complete"
     assert result["action"] == "进入古堡"
     assert clicks == [(1535, 479)]
+
+
+def test_find_game_executable_from_environment(tmp_path, monkeypatch):
+    executable = tmp_path / "Arknights.exe"
+    executable.write_bytes(b"fixture")
+    monkeypatch.setenv("ARKNIGHTS_AI_GAME_EXE", str(executable))
+
+    assert automation.find_game_executable() == executable.resolve()

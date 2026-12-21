@@ -11,7 +11,9 @@ standard UAC prompt. It may focus, capture and send native mouse input to the Ar
 window. Coordinates are bounded to that window and input stops when the game is not in front.
 An optional MAA worker inherits that elevation only from an explicit user start action. It
 loads a user-installed MAA library from a local path and never bundles or uploads MAA
-resources. Its status files contain task settings and process state only.
+resources. Its status files contain task settings and process state only. When explicitly
+started with no game window present, the elevated worker may launch the locally installed
+`Arknights.exe` as a child process and wait for that unique window.
 The automation adapter never injects into the game, reads process memory, modifies game files,
 or bypasses Windows security controls. Captures and click logs stay local and contain no
 credentials.

@@ -198,7 +198,8 @@ def start_maa_worker(settings: dict[str, Any], executable: str | None = None) ->
     if current["running"]:
         raise ValueError("maa_already_running")
     game = automation._find_game_window()
-    if game is None:
+    game_executable = automation.find_game_executable()
+    if game is None and game_executable is None:
         raise ValueError("game_window_not_found")
     paths = _paths()
     paths["directory"].mkdir(parents=True, exist_ok=True)
@@ -206,7 +207,8 @@ def start_maa_worker(settings: dict[str, Any], executable: str | None = None) ->
     task = build_roguelike_task(settings)
     config = {
         "root": str(root),
-        "hwnd": game["handle"],
+        "hwnd": game["handle"] if game is not None else 0,
+        "game_exe": str(game_executable) if game_executable is not None else "",
         "task": task,
         "status_path": str(paths["status"]),
         "stop_path": str(paths["stop"]),
@@ -283,6 +285,61 @@ def _configure_library(library: ctypes.CDLL) -> None:
     library.AsstRunning.restype = ctypes.c_bool
 
 
+class _StopRequested(Exception):
+    pass
+
+
+def _wait_for_game_window(
+    config: dict[str, Any],
+    state: dict[str, Any],
+    status_path: Path,
+    stop_path: Path,
+) -> int:
+    if stop_path.exists():
+        raise _StopRequested
+    game = automation._find_game_window()
+    if game is not None:
+        return int(game["handle"])
+    game_executable = str(config.get("game_exe") or "").strip()
+    if not game_executable or not Path(game_executable).is_file():
+        raise ValueError("game_window_not_found")
+    if not automation._is_elevated():
+        raise ValueError("elevation_required")
+    state.update(message="未找到游戏窗口，正在启动《明日方舟》", updated_at=time.time())
+    _write_json(status_path, state)
+    executable = Path(game_executable)
+    process = subprocess.Popen(
+        [str(executable)],
+        cwd=str(executable.parent),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=0x00000200,
+        close_fds=True,
+    )
+    deadline = time.time() + 180
+    heartbeat = time.time()
+    while time.time() < deadline:
+        if stop_path.exists():
+            raise _StopRequested
+        game = automation._find_game_window()
+        if game is not None:
+            return int(game["handle"])
+        returncode = process.poll()
+        if returncode is not None and returncode != 0:
+            raise RuntimeError(f"game_launch_failed:{returncode}")
+        now = time.time()
+        if now - heartbeat >= 2:
+            state.update(
+                message="等待《明日方舟》窗口出现",
+                updated_at=now,
+            )
+            _write_json(status_path, state)
+            heartbeat = now
+        time.sleep(0.5)
+    raise TimeoutError("game_start_timeout")
+
+
 def run_worker(config_path: Path) -> int:
     config = _read_json(config_path)
     status_path = Path(config["status_path"])
@@ -317,12 +374,13 @@ def run_worker(config_path: Path) -> int:
             raise RuntimeError("maa_resource_load_failed")
         state.update(message="正在连接游戏窗口", updated_at=time.time())
         _write_json(status_path, state)
+        game_handle = _wait_for_game_window(config, state, status_path, stop_path)
         handle = library.AsstCreate()
         if not handle:
             raise RuntimeError("maa_create_failed")
         attached = library.AsstAttachWindow(
             handle,
-            ctypes.c_void_p(int(config["hwnd"])),
+            ctypes.c_void_p(game_handle),
             SCREENCAP_FRAME_POOL,
             MOUSE_POST_MESSAGE_WITH_CURSOR,
             KEYBOARD_SEND_MESSAGE,
@@ -366,6 +424,15 @@ def run_worker(config_path: Path) -> int:
         state.update(
             state="stopped" if stopped_by_request else "finished",
             message="已停止全自动任务" if stopped_by_request else "全自动任务已结束",
+            updated_at=time.time(),
+            finished_at=time.time(),
+        )
+        _write_json(status_path, state)
+        return 0
+    except _StopRequested:
+        state.update(
+            state="stopped",
+            message="已停止全自动任务",
             updated_at=time.time(),
             finished_at=time.time(),
         )

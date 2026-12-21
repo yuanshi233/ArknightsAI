@@ -203,6 +203,31 @@ def _require_game() -> dict[str, Any]:
     return game
 
 
+def find_game_executable() -> Path | None:
+    configured = os.environ.get("ARKNIGHTS_AI_GAME_EXE", "").strip()
+    candidates: list[Path] = []
+    if configured:
+        candidates.append(Path(configured))
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        candidates.append(Path(local) / "Arknights" / "Arknights.exe")
+    for variable in ("ProgramFiles", "ProgramFiles(x86)"):
+        directory = os.environ.get(variable)
+        if directory:
+            candidates.append(Path(directory) / "Arknights" / "Arknights.exe")
+    for drive in "CDEFGH":
+        candidates.append(Path(f"{drive}:/Arknights/Arknights.exe"))
+    seen: set[Path] = set()
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        if resolved.name.lower() == GAME_EXECUTABLE and resolved.is_file():
+            return resolved
+    return None
+
+
 def game_status() -> dict[str, Any]:
     if os.name != "nt":
         return {"platform": "unsupported", "elevated": False, "found": False}
