@@ -16,6 +16,4 @@ __pycache__/
 /build/
 node_modules/
 target/
-/apps/desktop/src-tauri/gen/
-/apps/desktop/src-tauri/resources/core-build/
-/apps/desktop/dist/
+/var/

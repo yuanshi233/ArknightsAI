@@ -1,19 +1,9 @@
-# Security boundaries
+# 安全边界
 
-Accept user-selected local files. Raw screenshots stay local. Online analysis requires explicit
-provider selection and sends only minimized structured context to a fixed provider URL.
-
-Read keys from a credential store or environment variable. Exclude keys, request headers,
-local filesystem paths and raw exception details from run history. Validate external files.
-
-Opt-in Windows automation runs only after the desktop application is elevated through the
-standard UAC prompt. It may focus, capture and send native mouse input to the Arknights game
-window. Coordinates are bounded to that window and input stops when the game is not in front.
-An optional MAA worker inherits that elevation only from an explicit user start action. It
-loads a user-installed MAA library from a local path and never bundles or uploads MAA
-resources. Its status files contain task settings and process state only. When explicitly
-started with no game window present, the elevated worker may launch the locally installed
-`Arknights.exe` as a child process and wait for that unique window.
-The automation adapter never injects into the game, reads process memory, modifies game files,
-or bypasses Windows security controls. Captures and click logs stay local and contain no
-credentials.
+- 运行时不注入游戏进程、不读取游戏内存、不修改游戏文件、不绕过 Windows UAC/安全策略。
+- 只允许操作唯一识别到的《明日方舟》PC 窗口；窗口必须位于前台，截屏与输入坐标限制在客户区内。
+- `--dry-run` 不发送输入；`--live` 才启用真实鼠标键盘。Ctrl+C 或停止帧立即使当前动作失效，前端停止后续输入。
+- `JEV_API_KEY` 只从环境变量或配置文件指定的环境变量名读取；不写入协议帧、配置文件、日志或导出。
+- 发送给 Jev 的只有结构化观察、版本、资源与枚举候选；不发送原始截图、本地文件路径、窗口坐标或进程内存信息。
+- 前端仅写本地日志与用户指定采集目录；每帧上限 2 MiB，输入步骤上限 20，候选上限 24，拒绝未知元素、越界坐标和过期序号。
+- MAA 资源导入只读本地目录，不执行导入内容，不联网；清单记录来源、哈希、许可证与再分发状态。未核验权利的资产只在本地忽略目录使用。

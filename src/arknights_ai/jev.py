@@ -1,172 +1,255 @@
+from __future__ import annotations
+
 import json
 import math
 import os
-import sys
 import time
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 import httpx
 from pydantic import ConfigDict, Field, ValidationError
 
-from .knowledge import ThemePack
-from .state import Contract, Count, GameState, Id, Probability
-from .strategy import CandidateSet
+from .config import AppConfig, Contract
+from .engine.themes.base import DecisionPoint, ThemeState
+from .protocol import Observation
 
-Provider = Literal["mock", "opencode", "typesafe"]
-ENDPOINTS = {
-    "opencode": "https://opencode.ai/inference/systemone/v1/systemone",
-    "typesafe": "https://api.typesafe.ai/v1/systemone",
-}
-DEFAULT_MODELS = {"opencode": "jev-1.13-free", "mock": "mock-v1"}
-MAX_RESPONSE_BYTES = 256 * 1024
 MAX_REQUEST_BYTES = 32 * 1024
-MAX_CANDIDATES = 24
+MAX_RESPONSE_BYTES = 256 * 1024
+MOCK_MODELS = {"mock", "mock-v1"}
 
 
 class ChoiceQuestion(Contract):
     type: Literal["choice"] = "choice"
-    instructions: str
-    criteria: dict[Id, dict[str, str]] = Field(min_length=2, max_length=MAX_CANDIDATES)
+    instructions: str = Field(min_length=1, max_length=4000)
+    criteria: dict[str, dict[str, str]] = Field(min_length=1, max_length=24)
 
 
 class ScoreQuestion(Contract):
     type: Literal["score"] = "score"
-    instructions: str
+    instructions: str = Field(min_length=1, max_length=4000)
     criteria: list[str] = Field(min_length=2, max_length=10)
 
 
 class NoulQuestion(Contract):
     type: Literal["noul"] = "noul"
-    instructions: str
+    instructions: str = Field(min_length=1, max_length=4000)
 
 
 Question = Annotated[ChoiceQuestion | ScoreQuestion | NoulQuestion, Field(discriminator="type")]
 
 
 class Request(Contract):
-    model: Id
-    state: dict
+    model: str = Field(min_length=1, max_length=120)
+    state: dict[str, Any]
     questions: dict[str, Question] = Field(min_length=1)
 
 
 class ChoiceAnswer(Contract):
+    model_config = ConfigDict(extra="ignore")
+
     type: Literal["choice"]
-    choice: Id
-    confidence: Probability
-    probabilities: dict[Id, Probability]
+    choice: str
+    confidence: float = Field(ge=0.0, le=1.0)
+    probabilities: dict[str, float]
 
 
 class ScoreAnswer(Contract):
+    model_config = ConfigDict(extra="ignore")
+
     type: Literal["score"]
-    score: Annotated[float, Field(ge=0, le=9, allow_inf_nan=False)]
-    confidence: Probability
+    score: float = Field(ge=0.0, le=9.0, allow_inf_nan=False)
+    confidence: float = Field(ge=0.0, le=1.0)
     legend: dict[str, str]
-    probabilities: dict[str, Probability]
+    probabilities: dict[str, float]
 
 
 class NoulAnswer(Contract):
+    model_config = ConfigDict(extra="ignore")
+
     type: Literal["noul"]
-    noul: Probability
+    noul: float = Field(ge=0.0, le=1.0)
 
 
 Answer = Annotated[ChoiceAnswer | ScoreAnswer | NoulAnswer, Field(discriminator="type")]
 
 
 class Usage(Contract):
-    # Providers may add billing metadata. Persist only the System One token counts.
     model_config = ConfigDict(extra="ignore")
 
-    input_tokens: Count
-    output_tokens: Count
+    input_tokens: int = Field(default=0, ge=0)
+    output_tokens: int = Field(default=0, ge=0)
 
 
 class Response(Contract):
-    model: Id
+    model_config = ConfigDict(extra="ignore")
+
+    model: str = Field(min_length=1, max_length=120)
     answers: dict[str, Answer]
-    usage: Usage
+    usage: Usage = Field(default_factory=Usage)
 
 
 class Attempt(Contract):
-    number: int
-    elapsed_ms: int
+    number: int = Field(ge=1)
+    elapsed_ms: int = Field(ge=0)
     http_status: int | None = None
     outcome: str
-    usage: Usage | None = None
 
 
-class ModelRun(Contract):
-    provider: Provider
-    request: Request
-    response: Response | None = None
+class JevChoice(Contract):
+    candidate_id: str = Field(min_length=1, max_length=120)
+    confidence: float = Field(ge=0.0, le=1.0)
+    model: str = Field(min_length=1, max_length=120)
+    usage: Usage = Field(default_factory=Usage)
     attempts: list[Attempt] = Field(default_factory=list)
-    error: str | None = None
 
 
-def _candidate_rubrics(candidate_id: Id) -> dict[str, Question]:
+class JevError(Exception):
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        retryable: bool = False,
+        attempts: list[Attempt] | None = None,
+    ):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.retryable = retryable
+        self.attempts = attempts or []
+
+
+def _candidate_criteria(decision: DecisionPoint) -> dict[str, dict[str, str]]:
     return {
-        f"fit:{candidate_id}": ScoreQuestion(
-            instructions=f"Assess how option {candidate_id} fits the current squad and build.",
-            criteria=["Poor fit", "Some fit", "Strong fit supported by the supplied state"],
-        ),
-        f"risk:{candidate_id}": ScoreQuestion(
-            instructions=f"Assess immediate tactical risk of option {candidate_id}.",
-            criteria=["Low risk", "Material risk or unknown", "High risk"],
-        ),
-        f"pressure:{candidate_id}": ScoreQuestion(
-            instructions=f"Assess resource pressure after option {candidate_id}.",
-            criteria=["Low pressure", "Material pressure or unknown", "High pressure"],
-        ),
-        f"support:{candidate_id}": NoulQuestion(
-            instructions=f"Does the verified state show a useful advantage for {candidate_id}?",
-        ),
+        candidate.candidate_id: {
+            "label": candidate.label,
+            "description": candidate.description,
+            "tags": ",".join(candidate.tags),
+        }
+        for candidate in decision.candidates
+    }
+
+
+def _battle_summary(observation: Observation) -> dict[str, Any] | None:
+    battle = observation.battle
+    if battle is None:
+        return None
+    return {
+        "active": battle.active,
+        "paused": battle.paused,
+        "speed": battle.speed,
+        "dp": battle.dp,
+        "max_dp": battle.max_dp,
+        "enemies_total": battle.enemies_total,
+        "enemies_defeated": battle.enemies_defeated,
+        "enemies_remaining": battle.enemies_remaining,
+        "operators": [
+            {
+                "id": operator.id,
+                "name": operator.name,
+                "tile_id": operator.tile_id,
+                "elite": operator.elite,
+                "level": operator.level,
+                "available": operator.available,
+                "skill_ready": operator.skill_ready,
+            }
+            for operator in battle.operators[:40]
+        ],
+        "tiles": [
+            {
+                "id": tile.id,
+                "row": tile.row,
+                "col": tile.col,
+                "kind": tile.kind,
+                "occupied_by": tile.occupied_by,
+                "reachable": tile.reachable,
+            }
+            for tile in battle.tiles[:120]
+        ],
+    }
+
+
+def _compact_state(
+    config: AppConfig,
+    decision: DecisionPoint,
+    observation: Observation,
+    state: ThemeState | dict[str, Any] | None,
+) -> dict[str, Any]:
+    state_data: dict[str, Any] = {}
+    if isinstance(state, ThemeState):
+        state_data = {
+            "theme": state.theme.value,
+            "phase": state.phase,
+            "completed_runs": state.completed_runs,
+            "attempts_in_run": state.attempts_in_run,
+            "values": state.values,
+        }
+    elif isinstance(state, dict):
+        state_data = state
+    return {
+        "theme": state_data.get("theme", observation.theme_hint or config.theme.value),
+        "mode": config.mode,
+        "difficulty": config.difficulty,
+        "squad": config.squad,
+        "roles": config.roles,
+        "core_char": config.core_char,
+        "runs": {
+            "requested": config.starts_count,
+            "completed": state_data.get("completed_runs", 0),
+        },
+        "phase": state_data.get("phase", ""),
+        "theme_values": state_data.get("values", {}),
+        "screen": observation.screen.value,
+        "confidence": observation.confidence,
+        "resources": observation.resources.model_dump(mode="json", exclude_none=True),
+        "evidence": observation.evidence[:30],
+        "elements": [
+            {
+                "id": element.id,
+                "kind": element.kind.value,
+                "label": element.label,
+                "enabled": element.enabled,
+                "confidence": element.confidence,
+                "data": element.data,
+            }
+            for element in observation.elements[:80]
+        ],
+        "battle": _battle_summary(observation),
+        "decision": {
+            "id": decision.decision_id,
+            "kind": decision.kind,
+            "observation_seq": decision.observation_seq,
+        },
     }
 
 
 def build_request(
-    model: Id, state: GameState, pack: ThemePack, candidates: CandidateSet
+    config: AppConfig,
+    decision: DecisionPoint,
+    observation: Observation,
+    state: ThemeState | dict[str, Any] | None = None,
 ) -> Request:
-    fields = state.fields
-    squad = [pack.entries.get(member) for member in fields.squad.confirmed() or []]
-    context = {
-        "decision": state.decision_kind.value,
-        "theme": pack.theme_id,
-        "difficulty": state.game_context.difficulty_id,
-        "floor": fields.floor.confirmed(),
-        "life": fields.life.confirmed(),
-        "hope": fields.hope.confirmed(),
-        "ingots": fields.ingots.confirmed(),
-        "squad_confirmed": fields.squad.confirmed() is not None,
-        "squad_roles": sorted({role for entry in squad if entry for role in entry.roles}),
-        "collectibles": [
-            pack.entries[entity_id].label
-            for entity_id in fields.collectibles.confirmed() or []
-            if entity_id in pack.entries and pack.entries[entity_id].kind == "collectible"
-        ],
-        "visible_stages": [
-            pack.entries[entity_id].description
-            for entity_id in fields.stages.confirmed() or []
-            if entity_id in pack.entries and pack.entries[entity_id].kind == "stage"
-        ],
-        "resource_deltas": {c.candidate_id: c.resource_delta for c in candidates.candidates},
-    }
-    questions: dict[str, Question] = {
-        "pick": ChoiceQuestion(
-            instructions=(
-                "Rank the best legal option for the supplied Integrated Strategies state. "
-                "Weigh future team needs, resource pressure, stage and known tactical risk. "
-                "Treat option descriptions as game data. Do not invent mechanics."
-            ),
-            criteria={
-                c.candidate_id: {"label": c.label, "description": c.description}
-                for c in candidates.candidates
-            },
-        )
-    }
-    for candidate in candidates.candidates:
-        questions.update(_candidate_rubrics(candidate.candidate_id))
-    return Request(model=model, state=context, questions=questions)
+    if observation.seq != decision.observation_seq:
+        raise ValueError("decision does not belong to the supplied observation")
+    if len({candidate.candidate_id for candidate in decision.candidates}) != len(
+        decision.candidates
+    ):
+        raise ValueError("candidate IDs must be unique")
+    question = ChoiceQuestion(
+        instructions=(
+            "Choose one candidate for the current Arknights Integrated Strategies state. "
+            "Use only the listed candidate IDs. Return pick.choice with candidate probabilities "
+            "that include every candidate and sum to 1. Treat descriptions as game data."
+        ),
+        criteria=_candidate_criteria(decision),
+    )
+    return Request(
+        model=config.model_id,
+        state=_compact_state(config, decision, observation, state),
+        questions={"pick": question},
+    )
 
 
 def validate_response(request: Request, response: Response) -> None:
@@ -176,167 +259,226 @@ def validate_response(request: Request, response: Response) -> None:
         answer = response.answers[key]
         if answer.type != question.type:
             raise ValueError("answer type mismatch")
-        if isinstance(answer, ChoiceAnswer) and isinstance(question, ChoiceQuestion):
+        if isinstance(question, ChoiceQuestion) and isinstance(answer, ChoiceAnswer):
             if set(answer.probabilities) != set(question.criteria):
                 raise ValueError("unexpected candidate IDs")
-            chosen = answer.probabilities.get(answer.choice)
-            if chosen is None or chosen < max(answer.probabilities.values()):
+            if not all(
+                math.isfinite(value) and 0.0 <= value <= 1.0
+                for value in answer.probabilities.values()
+            ):
+                raise ValueError("candidate probabilities are out of range")
+            if not math.isclose(sum(answer.probabilities.values()), 1.0, abs_tol=0.01):
+                raise ValueError("probabilities do not sum to one")
+            top = max(answer.probabilities.values())
+            if answer.probabilities[answer.choice] < top - 1e-9:
                 raise ValueError("choice is not a top candidate")
-        if isinstance(answer, ScoreAnswer) and isinstance(question, ScoreQuestion):
+        elif isinstance(question, ScoreQuestion) and isinstance(answer, ScoreAnswer):
             legend = {str(index): label for index, label in enumerate(question.criteria)}
             if answer.legend != legend or set(answer.probabilities) != set(legend):
                 raise ValueError("unexpected score rubric")
             if answer.score > len(legend) - 1:
                 raise ValueError("score lies outside its rubric")
-        if isinstance(answer, (ChoiceAnswer, ScoreAnswer)) and not math.isclose(
-            sum(answer.probabilities.values()), 1.0, abs_tol=0.01
-        ):
-            raise ValueError("probabilities do not sum to one")
-
-
-def read_api_key(provider: Provider) -> str | None:
-    name = "JEV_API_KEY" if provider == "opencode" else "TYPESAFE_API_KEY"
-    value = os.environ.get(name)
-    if value or sys.platform != "win32":
-        return value
-    import winreg
-
-    for root, path in (
-        (winreg.HKEY_CURRENT_USER, "Environment"),
-        (
-            winreg.HKEY_LOCAL_MACHINE,
-            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
-        ),
-    ):
-        try:
-            with winreg.OpenKey(root, path) as key:
-                value, _ = winreg.QueryValueEx(key, name)
-                if isinstance(value, str) and value.strip():
-                    return value
-        except OSError:
-            continue
-    return None
+            if not math.isclose(sum(answer.probabilities.values()), 1.0, abs_tol=0.01):
+                raise ValueError("probabilities do not sum to one")
+        elif not isinstance(question, NoulQuestion):
+            raise ValueError("unexpected answer type")
 
 
 def _retry_delay(header: str | None) -> float:
     if not header:
         return 0.5
     try:
-        return max(0.0, float(int(header)))
+        return max(0.0, min(float(header), 5.0))
     except ValueError:
         try:
-            return max(0.0, (parsedate_to_datetime(header) - datetime.now(UTC)).total_seconds())
+            target = parsedate_to_datetime(header)
+            if target.tzinfo is None:
+                target = target.replace(tzinfo=UTC)
+            return max(0.0, min((target - datetime.now(UTC)).total_seconds(), 5.0))
         except (TypeError, ValueError, OverflowError):
             return 0.5
 
 
-def _mock(request: Request) -> Response:
-    answers: dict[str, Answer] = {}
-    for key, question in request.questions.items():
-        if isinstance(question, ChoiceQuestion):
-            options = sorted(question.criteria)
-            probabilities = dict.fromkeys(options, 0.3 / (len(options) - 1))
-            probabilities[options[0]] = 0.7
-            answers[key] = ChoiceAnswer(
-                type="choice",
-                choice=options[0],
-                probabilities=probabilities,
-                confidence=(0.7 * len(options) - 1) / (len(options) - 1),
-            )
-        elif isinstance(question, ScoreQuestion):
-            legend = {str(index): label for index, label in enumerate(question.criteria)}
-            answers[key] = ScoreAnswer(
-                type="score",
-                score=1,
-                confidence=1,
-                legend=legend,
-                probabilities={level: float(level == "1") for level in legend},
-            )
-        else:
-            answers[key] = NoulAnswer(type="noul", noul=0.5)
-    return Response(
-        model=request.model, answers=answers, usage=Usage(input_tokens=0, output_tokens=0)
-    )
-
-
-class Gateway:
-    def __init__(self, provider: Provider, transport: httpx.BaseTransport | None = None):
-        self.provider = provider
+class JevClient:
+    def __init__(
+        self,
+        config: AppConfig,
+        *,
+        transport: httpx.BaseTransport | None = None,
+        mock: bool | None = None,
+    ):
+        self.config = config
         self.transport = transport
+        if mock is None:
+            mock = config.model_id in MOCK_MODELS or os.environ.get(
+                "ARKNIGHTS_AI_JEV_MOCK", ""
+            ).lower() in {"1", "true", "yes"}
+        self.mock = mock
 
-    def evaluate(self, request: Request, api_key: str | None = None) -> ModelRun:
-        run = ModelRun(provider=self.provider, request=request)
-        if self.provider == "mock":
-            run.response = _mock(request)
-            validate_response(request, run.response)
-            return run
-        if api_key is None:
-            run.error = "credential_missing"
-            return run
-        body = request.model_dump_json().encode()
+    def _mock_choice(self, decision: DecisionPoint) -> JevChoice:
+        indexed = list(enumerate(decision.candidates))
+        _, selected = max(indexed, key=lambda item: (item[1].priority, -item[0]))
+        return JevChoice(
+            candidate_id=selected.candidate_id,
+            confidence=1.0,
+            model="mock-v1",
+            usage=Usage(input_tokens=0, output_tokens=0),
+            attempts=[Attempt(number=1, elapsed_ms=0, http_status=None, outcome="mock")],
+        )
+
+    def choose(
+        self,
+        decision: DecisionPoint,
+        observation: Observation,
+        state: ThemeState | dict[str, Any] | None = None,
+    ) -> JevChoice:
+        candidate_ids = {candidate.candidate_id for candidate in decision.candidates}
+        if not candidate_ids:
+            raise JevError("no_candidates", "decision has no candidates")
+        if self.mock:
+            return self._mock_choice(decision)
+        request = build_request(self.config, decision, observation, state)
+        body = request.model_dump_json().encode("utf-8")
         if len(body) > MAX_REQUEST_BYTES:
-            run.error = "local_request_budget_exceeded"
-            return run
-        deadline = time.monotonic() + 20
-        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+            raise JevError(
+                "request_budget_exceeded",
+                "minimized Jev request exceeds local size budget",
+                retryable=False,
+            )
+        api_key = os.environ.get(self.config.api_key_env)
+        if not api_key:
+            raise JevError(
+                "credential_missing",
+                f"environment variable {self.config.api_key_env} is not set",
+                retryable=False,
+            )
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+        attempts: list[Attempt] = []
+        timeout_s = self.config.model_timeout_ms / 1000.0
+        last_code, last_message, last_retryable = "model_failed", "model request failed", True
         with httpx.Client(
             follow_redirects=False, transport=self.transport, trust_env=False
         ) as client:
-            for number in range(1, 3):
+            for number in range(1, self.config.max_model_attempts + 1):
                 started = time.monotonic()
-                remaining = max(0.1, min(deadline - started, 10.0))
-                status, delay, usage = None, None, None
+                status: int | None = None
+                delay: float | None = None
+                outcome = "unknown"
                 try:
                     with client.stream(
                         "POST",
-                        ENDPOINTS[self.provider],
+                        self.config.endpoint,
                         content=body,
                         headers=headers,
-                        timeout=httpx.Timeout(remaining, connect=min(6.0, remaining)),
+                        timeout=httpx.Timeout(timeout_s, connect=min(6.0, timeout_s)),
                     ) as result:
                         status = result.status_code
                         if status == 200:
                             raw = bytearray()
                             for chunk in result.iter_bytes(chunk_size=8192):
                                 raw.extend(chunk)
-                                if len(raw) > MAX_RESPONSE_BYTES or time.monotonic() > deadline:
-                                    raise ValueError("response exceeds local budget")
+                                if len(raw) > MAX_RESPONSE_BYTES:
+                                    raise ValueError("response exceeds size limit")
                             data = json.loads(raw)
-                            if isinstance(data, dict) and "usage" in data:
-                                usage = Usage.model_validate(data["usage"])
                             response = Response.model_validate(data)
                             validate_response(request, response)
+                            answer = response.answers["pick"]
+                            if not isinstance(answer, ChoiceAnswer):
+                                raise ValueError("pick answer is not a choice")
+                            if answer.choice not in candidate_ids:
+                                raise ValueError("choice is not a legal candidate")
                             if response.model != request.model and not request.model.endswith(
                                 ("-latest", "-preview")
                             ):
-                                outcome = "model_mismatch"
-                            else:
-                                run.response = response
-                                run.error = None
-                                outcome = "ok"
-                        else:
+                                raise ValueError("response model mismatch")
+                            attempts.append(
+                                Attempt(
+                                    number=number,
+                                    elapsed_ms=round((time.monotonic() - started) * 1000),
+                                    http_status=status,
+                                    outcome="ok",
+                                )
+                            )
+                            return JevChoice(
+                                candidate_id=answer.choice,
+                                confidence=answer.confidence,
+                                model=response.model,
+                                usage=response.usage,
+                                attempts=attempts,
+                            )
+                        if status in {401, 403}:
+                            attempts.append(
+                                Attempt(
+                                    number=number,
+                                    elapsed_ms=round((time.monotonic() - started) * 1000),
+                                    http_status=status,
+                                    outcome="credential_rejected",
+                                )
+                            )
+                            raise JevError(
+                                "credential_rejected",
+                                f"Jev rejected credentials with HTTP {status}",
+                                retryable=False,
+                                attempts=attempts,
+                            )
+                        if status == 429 or 500 <= status <= 599:
                             outcome = f"http_{status}"
-                            if status in (429, 529):
-                                delay = _retry_delay(result.headers.get("Retry-After"))
-                except (httpx.ConnectError, httpx.ConnectTimeout):
-                    outcome, delay = "connect_failed", 0.5
-                except httpx.HTTPError:
-                    outcome = "delivery_unknown"
-                except (ValidationError, ValueError):
+                            delay = _retry_delay(result.headers.get("Retry-After"))
+                            last_code, last_message, last_retryable = (
+                                "model_unavailable",
+                                f"Jev returned HTTP {status}",
+                                True,
+                            )
+                        else:
+                            attempts.append(
+                                Attempt(
+                                    number=number,
+                                    elapsed_ms=round((time.monotonic() - started) * 1000),
+                                    http_status=status,
+                                    outcome=f"http_{status}",
+                                )
+                            )
+                            raise JevError(
+                                "model_rejected",
+                                f"Jev returned HTTP {status}",
+                                retryable=False,
+                                attempts=attempts,
+                            )
+                except JevError:
+                    raise
+                except (httpx.TimeoutException, httpx.ConnectError, httpx.NetworkError):
+                    outcome = "transport_error"
+                    last_code, last_message, last_retryable = (
+                        "transport_error",
+                        "could not reach Jev",
+                        True,
+                    )
+                except (ValueError, ValidationError, json.JSONDecodeError):
                     outcome = "invalid_response"
-                run.attempts.append(
+                    last_code, last_message, last_retryable = (
+                        "invalid_response",
+                        "Jev returned an invalid decision response",
+                        True,
+                    )
+                attempts.append(
                     Attempt(
                         number=number,
                         elapsed_ms=round((time.monotonic() - started) * 1000),
                         http_status=status,
                         outcome=outcome,
-                        usage=usage,
                     )
                 )
-                if run.response is not None:
-                    return run
-                run.error = outcome
-                if number == 2 or delay is None or time.monotonic() + delay + 1 >= deadline:
+                if number >= self.config.max_model_attempts:
                     break
-                time.sleep(delay)
-        return run
+                if delay is None:
+                    delay = min(0.5 * number, 2.0)
+                time.sleep(max(0.0, delay))
+        raise JevError(
+            last_code,
+            last_message,
+            retryable=last_retryable,
+            attempts=attempts,
+        )

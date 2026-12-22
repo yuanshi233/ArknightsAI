@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "arknights-ai"
-version = "0.1.0"
-description = "Integrated Strategies decision research and desktop assistant"
+version = "0.2.0"
+description = "Self-contained Integrated Strategies automation frontend and CLI backend"
 readme = "README.md"
 requires-python = ">=3.13,<3.15"
 dependencies = [
@@ -13,6 +13,9 @@ dependencies = [
     "httpx>=0.28,<1",
     "platformdirs>=4,<5",
     "pillow>=13.0.0",
+    "numpy>=2.0,<3",
+    "opencv-python-headless>=4.10,<5",
+    "onnxruntime>=1.20,<2",
 ]
 
 [project.scripts]
@@ -20,7 +23,6 @@ arknights-ai = "arknights_ai.cli:main"
 
 [dependency-groups]
 dev = [
-    "pyinstaller>=6.22.3",
     "pytest>=8,<10",
     "ruff>=0.12,<1",
 ]
@@ -31,3 +33,7 @@ line-length = 100
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

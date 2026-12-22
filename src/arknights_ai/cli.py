@@ -1,150 +1,156 @@
+from __future__ import annotations
+
 import argparse
 import json
-import sqlite3
 import sys
 from pathlib import Path
 
-from platformdirs import user_data_path
 from pydantic import ValidationError
 
-from .application import ChoiceRecord, Observation, analyze, record_choice, record_observation
-from .benchmark import Dataset, evaluate_dataset
-from .demo import record_demo
-from .evaluation import evaluate_history
-from .knowledge import ThemePack, read_json
-from .ocr_benchmark import benchmark_screenshots
-from .recorder import Recorder
-from .state import GameState
-from .strategy import Calibration
+from .config import AppConfig, Theme, load_config
+from .frontend import inspect_frontend, run_frontend
 
 
-def default_db() -> Path:
-    return user_data_path("ArknightsAI", appauthor=False) / "runs.sqlite3"
+def _add_config_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--config", type=Path, help="JSON configuration file")
+    parser.add_argument("--theme", choices=[theme.value for theme in Theme])
+    parser.add_argument("--starts-count", type=int)
+    parser.add_argument("--difficulty", type=int)
+    parser.add_argument("--asset-region")
+    parser.add_argument("--asset-game-version")
 
 
-def parser() -> argparse.ArgumentParser:
-    root = argparse.ArgumentParser(prog="arknights-ai")
-    root.add_argument("--db", type=Path, default=default_db())
-    commands = root.add_subparsers(dest="command", required=True)
-    demo = commands.add_parser("demo", help="record and replay three synthetic decisions offline")
-    demo.add_argument("--theme", choices=("sample.alpha", "sample.beta"), default="sample.alpha")
-    validate = commands.add_parser("validate-pack", help="validate and summarize a theme pack")
-    validate.add_argument("pack", type=Path)
-    ingest = commands.add_parser("import-state", help="save a versioned state snapshot")
-    ingest.add_argument("state", type=Path)
-    decision = commands.add_parser("analyze", help="rank legal candidates and record the decision")
-    decision.add_argument("snapshot_id")
-    decision.add_argument("pack", type=Path)
-    decision.add_argument("--provider", choices=("mock", "opencode", "typesafe"), default="mock")
-    decision.add_argument("--model")
-    decision.add_argument("--decision-id")
-    decision.add_argument("--calibration", type=Path)
-    decision.add_argument(
-        "--online", action="store_true", help="allow sending minimized state to the provider"
+def _load_from_args(args: argparse.Namespace) -> AppConfig:
+    overrides = {
+        "theme": args.theme,
+        "starts_count": args.starts_count,
+        "difficulty": args.difficulty,
+        "asset_region": args.asset_region,
+        "asset_game_version": args.asset_game_version,
+    }
+    return load_config(args.config, **overrides)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    root = argparse.ArgumentParser(
+        prog="arknights-ai",
+        description="自研明日方舟集成战略自动控制前端与 CLI 后端",
     )
-    commands.add_parser("list-runs", help="list recent runs")
-    evaluate = commands.add_parser("evaluate", help="summarize the evidence in one recorded run")
-    evaluate.add_argument("run_id")
-    benchmark = commands.add_parser("benchmark", help="evaluate a labeled, run-separated dataset")
-    benchmark.add_argument("dataset", type=Path)
-    ocr = commands.add_parser("benchmark-ocr", help="compare local OCR with labeled screenshots")
-    ocr.add_argument("dataset", type=Path)
-    ocr.add_argument("pack", type=Path)
-    for name in ("history", "export"):
-        command = commands.add_parser(name, help="read a run without sending a model request")
-        command.add_argument("run_id")
-        if name == "history":
-            command.add_argument("--after", type=int, default=0)
-        else:
-            command.add_argument("--output", type=Path)
-    choice = commands.add_parser("record-choice")
-    choice.add_argument("decision_id")
-    choice.add_argument("candidate_id")
-    outcome = commands.add_parser("record-outcome")
-    outcome.add_argument("run_id")
-    outcome.add_argument("result")
-    outcome.add_argument("--decision-id")
-    outcome.add_argument("--final", action="store_true")
+    commands = root.add_subparsers(dest="command", required=True)
+
+    backend = commands.add_parser("backend", help="运行决策后端（JSONL stdio）")
+    backend.add_argument(
+        "--stdio", action="store_true", help="从 stdin 读取协议帧，向 stdout 输出协议帧"
+    )
+    backend.add_argument("--provider", choices=("jev", "mock"), default="jev")
+    _add_config_options(backend)
+
+    frontend = commands.add_parser("frontend", help="运行游戏侧前端执行器")
+    frontend_commands = frontend.add_subparsers(dest="frontend_command", required=True)
+
+    run = frontend_commands.add_parser("run", help="采集画面、驱动后端并执行动作")
+    run.add_argument("--provider", choices=("jev", "mock"), default="jev")
+    mode = run.add_mutually_exclusive_group()
+    mode.add_argument("--live", action="store_true", help="启用真实鼠标键盘输入")
+    mode.add_argument("--dry-run", action="store_true", help="只校验动作，不发送输入")
+    run.add_argument("--max-iterations", type=int)
+    _add_config_options(run)
+
+    inspect = frontend_commands.add_parser("inspect", help="只读截屏并输出识别诊断")
+    inspect.add_argument("--output", type=Path)
+    inspect.add_argument("--iterations", type=int, default=1)
+    inspect.add_argument("--save-images", action="store_true")
+    _add_config_options(inspect)
+
+    assets = commands.add_parser("assets", help="离线资源包管理")
+    asset_commands = assets.add_subparsers(dest="assets_command", required=True)
+    import_maa = asset_commands.add_parser("import-maa", help="转换本地 MAA 资源为自有版本化资源包")
+    import_maa.add_argument("source", type=Path)
+    import_maa.add_argument("--output", type=Path, required=True)
+    import_maa.add_argument("--region", default="")
+    import_maa.add_argument("--game-version", default="")
+    import_maa.add_argument("--license", dest="license_name", default="")
+    import_maa.add_argument("--commit", default="")
+
     return root
 
 
-def execute(args):
-    if args.command == "benchmark-ocr":
-        return benchmark_screenshots(
-            args.dataset, ThemePack.model_validate_json(read_json(args.pack))
-        )
-    if args.command == "validate-pack":
-        pack = ThemePack.model_validate_json(read_json(args.pack))
-        return {
-            "theme_id": pack.theme_id,
-            "region": pack.region,
-            "version": pack.data_version,
-            "completeness": pack.completeness,
-            "entry_count": len(pack.entries),
-        }
-    recorder = Recorder(args.db)
-    if args.command == "demo":
-        return record_demo(recorder, args.theme)
-    if args.command == "import-state":
-        state = GameState.model_validate_json(read_json(args.state))
-        recorder.save_snapshot(state)
-        return {"snapshot_id": state.snapshot_id, "run_id": state.run_id}
-    if args.command == "analyze":
-        calibration = (
-            Calibration.model_validate_json(read_json(args.calibration))
-            if args.calibration
-            else None
-        )
-        return analyze(
-            recorder,
-            recorder.load_snapshot(args.snapshot_id),
-            ThemePack.model_validate_json(read_json(args.pack)),
+def _print_json(value) -> None:
+    print(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False))
+
+
+def execute(args: argparse.Namespace) -> int:
+    if args.command == "backend":
+        if not args.stdio:
+            print("backend requires --stdio", file=sys.stderr)
+            return 2
+        from .backend import serve_stdio
+
+        return serve_stdio(_load_from_args(args), provider=args.provider)
+
+    if args.command == "frontend":
+        config = _load_from_args(args)
+        if args.frontend_command == "inspect":
+            result = inspect_frontend(
+                config,
+                output=args.output,
+                iterations=args.iterations,
+                save_images=args.save_images,
+            )
+            _print_json(result)
+            return 0
+        live = bool(args.live and not args.dry_run)
+        config = config.model_copy(update={"dry_run": not live})
+        max_iterations = args.max_iterations
+        if max_iterations is None:
+            max_iterations = config.max_iterations
+        result = run_frontend(
+            config,
+            live=live,
             provider=args.provider,
-            model_id=args.model,
-            decision_id=args.decision_id,
-            calibration=calibration,
-            online=args.online,
-        ).model_dump(mode="json")
-    if args.command == "list-runs":
-        return recorder.list_runs()
-    if args.command == "evaluate":
-        return evaluate_history(recorder.export(args.run_id))
-    if args.command == "benchmark":
-        return evaluate_dataset(recorder, Dataset.model_validate_json(read_json(args.dataset)))
-    if args.command == "history":
-        return recorder.history(args.run_id, after=max(0, args.after))
-    if args.command == "export":
-        data = recorder.export(args.run_id)
-        if not args.output:
-            return data
-        with args.output.open("x", encoding="utf-8") as output:
-            json.dump(data, output, ensure_ascii=False, indent=2)
-        return {"run_id": args.run_id, "event_count": len(data["events"])}
-    if args.command == "record-choice":
-        return record_choice(
-            recorder, ChoiceRecord(decision_id=args.decision_id, candidate_id=args.candidate_id)
+            max_iterations=max_iterations,
         )
-    return record_observation(
-        recorder,
-        Observation(run_id=args.run_id, decision_id=args.decision_id, result=args.result),
-        final=args.final,
-    )
+        _print_json(result.model_dump(mode="json"))
+        return 0 if result.outcome.value not in {"error"} else 1
+
+    if args.command == "assets":
+        from .assets import import_maa_resource
+
+        result = import_maa_resource(
+            args.source,
+            args.output,
+            region=args.region,
+            game_version=args.game_version,
+            license_name=args.license_name,
+            commit=args.commit,
+        )
+        _print_json(result)
+        return 0
+
+    raise ValueError(f"unknown command: {args.command}")
 
 
-def main() -> int:
-    args = parser().parse_args()
+def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
+    parser = build_parser()
     try:
-        print(json.dumps(execute(args), ensure_ascii=True, allow_nan=False))
-    except ValidationError as exc:
-        for error in exc.errors(include_url=False, include_input=False, include_context=False):
-            location = ".".join(map(str, error["loc"]))
-            print(f"Invalid data at {location}: {error['type']}", file=sys.stderr)
-        return 2
-    except (OSError, sqlite3.Error, KeyError, ValueError) as exc:
-        detail = str(exc) if isinstance(exc, (KeyError, ValueError)) else type(exc).__name__
+        args = parser.parse_args(argv)
+        return execute(args)
+    except (ValidationError, ValueError, OSError, KeyError) as exc:
+        if isinstance(exc, ValidationError):
+            detail = "; ".join(
+                f"{'.'.join(map(str, error['loc']))}: {error['msg']}"
+                for error in exc.errors(
+                    include_url=False, include_input=False, include_context=False
+                )
+            )
+        else:
+            detail = str(exc)
         print(detail, file=sys.stderr)
         return 2
-    return 0
 
 
 if __name__ == "__main__":
