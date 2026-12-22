@@ -183,6 +183,12 @@ def default_execute(
     return _normalize_execute_result(execute_action(observation, action, live=live))
 
 
+def default_focus():
+    from .win32 import focus_game
+
+    return focus_game()
+
+
 class SessionLog:
     def __init__(self, config: AppConfig, session_id: str):
         self.path: Path | None = None
@@ -211,6 +217,7 @@ def run_frontend_loop(
     live: bool = False,
     capture_fn: CaptureFn | None = None,
     execute_fn: ExecuteFn | None = None,
+    focus_fn: Callable[[], Any] | None = None,
     run_id: str | None = None,
     max_iterations: int | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
@@ -219,6 +226,7 @@ def run_frontend_loop(
     run_id = run_id or uuid4().hex
     capture = capture_fn or default_capture
     execute = execute_fn or default_execute
+    focus = focus_fn if focus_fn is not None else (default_focus if capture_fn is None else None)
     iteration_limit = max_iterations if max_iterations is not None else config.max_iterations
     logger = log or SessionLog(config, run_id)
     seq = 0
@@ -239,6 +247,11 @@ def run_frontend_loop(
                     },
                 )
             try:
+                if focus is not None:
+                    try:
+                        focus()
+                    except Exception as exc:
+                        logger.write("focus_warning", {"seq": seq, "error": str(exc)})
                 observation = capture(config, run_id, seq)
                 if not isinstance(observation, Observation):
                     observation = Observation.model_validate(observation)
@@ -392,6 +405,10 @@ def inspect_frontend(
     if target_dir is not None:
         target_dir.mkdir(parents=True, exist_ok=True)
     for seq in range(max(1, iterations)):
+        try:
+            default_focus()
+        except Exception:
+            pass
         observation = default_capture(config, run_id, seq)
         observations.append(observation)
         if target_dir is not None:

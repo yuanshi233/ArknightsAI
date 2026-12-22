@@ -168,3 +168,36 @@ def test_capture_exception_stops_backend():
     assert result.outcome == Outcome.ERROR
     assert transport.sent[-1].type == FrameType.STOP
     assert "no window" in result.message
+
+
+def test_loop_focuses_game_before_each_capture_when_requested():
+    config = AppConfig(step_interval_ms=50, log_dir=__import__("pathlib").Path("var/test-logs"))
+    transport = FakeTransport(
+        [
+            make_frame(
+                FrameType.COMPLETE,
+                RunComplete(run_id="run-focus", outcome=Outcome.STOPPED),
+            )
+        ]
+    )
+    events: list[str] = []
+
+    def focus():
+        events.append("focus")
+
+    def capture(config, run_id, seq):
+        events.append("capture")
+        return observation(config, run_id, seq)
+
+    result = run_frontend_loop(
+        config,
+        transport,
+        capture_fn=capture,
+        execute_fn=lambda *args: (True, 1, None),
+        focus_fn=focus,
+        run_id="run-focus",
+        sleep_fn=lambda _: None,
+    )
+
+    assert events == ["focus", "capture"]
+    assert result.outcome == Outcome.STOPPED
